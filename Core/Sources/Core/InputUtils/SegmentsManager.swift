@@ -168,7 +168,9 @@ public final class SegmentsManager {
             return .off
         }
         return .on(
-            weight: self.resourcesDirectoryURL.appendingPathComponent("ggml-model-Q5_K_M.gguf", isDirectory: false),
+            weight: self.resourcesDirectoryURL
+                .appendingPathComponent("ggml-model-Q5_K_M.gguf", isDirectory: false)
+                .absoluteURL,
             inferenceLimit: Config.ZenzaiInferenceLimit().value,
             requestRichCandidates: requestRichCandidates,
             personalizationMode: self.zenzaiPersonalizationMode,
