@@ -84,3 +84,41 @@ import Testing
     manager.activate()
     #expect(manager.isEmpty)
 }
+
+@MainActor
+@Test func committingSelectedPrefixLearnsOnlyThatCandidate() throws {
+    let directory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        .appendingPathComponent("partial-candidate-commit-\(UUID())", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let defaults = Config.userDefaults
+    let previousSettings = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+    var settings = previousSettings
+    settings[Config.Learning.key] = try JSONEncoder().encode(Config.Learning.Value.inputAndOutput)
+    defaults.setVolatileDomain(settings, forName: UserDefaults.argumentDomain)
+    defer { defaults.setVolatileDomain(previousSettings, forName: UserDefaults.argumentDomain) }
+
+    let manager = SegmentsManager(
+        kanaKanjiConverter: .withDefaultDictionary(),
+        applicationDirectoryURL: directory,
+        containerURL: nil,
+        context: .init(useZenzai: false)
+    )
+    manager.insertAtCursorPosition("とうきょうです", inputStyle: .direct)
+    manager.editSegment(count: -2)
+    guard case .selecting(let candidates, _) = manager.getCurrentCandidateWindow(inputState: .selecting) else {
+        Issue.record("Expected candidates for the first segment")
+        return
+    }
+    let index = try #require(candidates.firstIndex { $0.text == "東京" })
+    manager.requestSelectingRow(index)
+
+    #expect(manager.commitMarkedText(inputState: .selecting) == "東京です")
+    #expect(manager.isEmpty)
+    manager.deactivate()
+
+    let learned = try Data(contentsOf: directory.appendingPathComponent("memory0.loudstxt3"))
+    #expect(learned.range(of: Data("東京".utf8)) != nil)
+    #expect(learned.range(of: Data("東京です".utf8)) == nil)
+}

@@ -584,8 +584,7 @@ public final class SegmentsManager {
 
     /// - note: 画面更新との整合性を保つため、この関数の実行前に左文脈を取得し、これを引数として与える
     @MainActor public func prefixCandidateCommited(_ candidate: Candidate, leftSideContext: String) {
-        self.withConverter { $0.setCompletedData(candidate) }
-        self.withConverter { $0.updateLearningData(candidate) }
+        self.recordCandidateCommit(candidate)
         self.composingText.prefixComplete(composingCount: candidate.composingCount)
 
         if !self.composingText.isEmpty {
@@ -595,6 +594,13 @@ public final class SegmentsManager {
             self.shouldShowCandidateWindow = true
             self.selectionIndex = nil
             self.updateRawCandidate(requestRichCandidates: true, forcedLeftSideContext: leftSideContext + candidate.text)
+        }
+    }
+
+    @MainActor private func recordCandidateCommit(_ candidate: Candidate) {
+        self.withConverter {
+            $0.setCompletedData(candidate)
+            $0.updateLearningData(candidate)
         }
     }
 
@@ -844,8 +850,14 @@ public final class SegmentsManager {
     public func commitMarkedText(inputState: InputState) -> String {
         let markedText = self.getCurrentMarkedText(inputState: inputState)
         let text = markedText.reduce(into: "") {$0.append(contentsOf: $1.content)}
-        if let candidate = self.candidates?.first(where: {$0.text == text}) {
-            self.prefixCandidateCommited(candidate, leftSideContext: "")
+        // The inserted text may include unconverted kana after the selected candidate.
+        let candidate = if inputState == .selecting {
+            self.selectedCandidate
+        } else {
+            self.candidates?.first(where: { $0.text == text })
+        }
+        if let candidate, text.hasPrefix(candidate.text) {
+            self.recordCandidateCommit(candidate)
         }
         self.stopComposition()
         return text
