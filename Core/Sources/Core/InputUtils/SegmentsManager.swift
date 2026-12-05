@@ -608,16 +608,22 @@ public final class SegmentsManager {
         self.insertCompositionSeparator(inputStyle: inputStyle, skipUpdate: true)
         self.update(requestRichCandidates: true)
 
-        guard let live else { return }
+        guard let live else {
+            return
+        }
         self.selectionIndex = nil
         // 変換区切りで読みが変わった場合は、新しい読みの候補を使う。
-        guard reading == self.composingText.convertTarget, let candidates = self.rawCandidatesList else { return }
+        guard reading == self.composingText.convertTarget, let candidates = self.rawCandidatesList else {
+            return
+        }
         self.liveSelectionCandidates = Self.prioritizingLiveCandidate(live, in: candidates, for: self.composingText)
     }
 
     static func prioritizingLiveCandidate(_ live: Candidate, in candidates: [Candidate], for composingText: ComposingText) -> [Candidate]? {
         // ライブ表示の先頭と同じ表記なら、その部分候補から選び始められる。
-        guard let first = candidates.first, !live.text.hasPrefix(first.text) else { return nil }
+        guard let first = candidates.first, !live.text.hasPrefix(first.text) else {
+            return nil
+        }
         var candidates = candidates
         var live = live
         if let index = candidates.firstIndex(where: {
@@ -1153,7 +1159,6 @@ public final class SegmentsManager {
         return (appendText, deleteCount)
     }
 
-    // swiftlint:disable:next cyclomatic_complexity
     public func getCurrentMarkedText(inputState: InputState) -> MarkedText {
         switch inputState {
         case .none, .attachDiacritic:
