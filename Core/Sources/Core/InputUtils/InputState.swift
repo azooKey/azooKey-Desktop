@@ -88,6 +88,8 @@ public enum InputState: Sendable, Hashable {
                 } else {
                     return (.insertWithoutMarkedText(" "), .fallthrough)
                 }
+            case .keypad(let text):
+                return (.insertWithoutMarkedText(text), .fallthrough)
             case .startUnicodeInput:
                 return (.enterUnicodeInputMode, .transition(.unicodeInput("")))
             case .unknown, .navigation, .backspace, .enter, .escape, .function, .editSegment, .tab, .forget, .suggest, .transformSelectedText:
@@ -106,6 +108,8 @@ public enum InputState: Sendable, Hashable {
                 return (.insertWithoutMarkedText(diacritic), .transition(.attachDiacritic(newDiacritic)))
             case .number(let number):
                 return (.insertWithoutMarkedText(diacritic + number.inputString), .transition(.none))
+            case .keypad(let text):
+                return (.insertWithoutMarkedText(diacritic + text), .transition(.none))
             case .backspace, .escape:
                 return (.stopComposition, .transition(.none))
             case .かな:
@@ -127,6 +131,8 @@ public enum InputState: Sendable, Hashable {
                 return (.appendPieceToMarkedText(string), .fallthrough)
             case .number(let number):
                 return (.appendPieceToMarkedText([number.inputPiece]), .fallthrough)
+            case .keypad(let text):
+                return (.appendDirectToMarkedText(text), .fallthrough)
             case .backspace:
                 if event.modifierFlags.contains(.option) {
                     return (.consume, .fallthrough)
@@ -204,6 +210,8 @@ public enum InputState: Sendable, Hashable {
                 return (.commitMarkedTextAndAppendPieceToMarkedText(string), .transition(.composing))
             case .number(let number):
                 return (.commitMarkedTextAndAppendPieceToMarkedText([number.inputPiece]), .transition(.composing))
+            case .keypad(let text):
+                return (.commitMarkedTextAndInsertWithoutMarkedText(text), .transition(.none))
             case .backspace:
                 if event.modifierFlags.contains(.option) {
                     return (.consume, .fallthrough)
@@ -321,6 +329,8 @@ public enum InputState: Sendable, Hashable {
                 case .zero, .shiftZero:
                     return (.commitMarkedTextAndAppendPieceToMarkedText([num.inputPiece]), .transition(.composing))
                 }
+            case .keypad(let text):
+                return (.commitMarkedTextAndInsertWithoutMarkedText(text), .transition(.none))
             case .editSegment(let count):
                 return (.editSegment(count), .transition(.selecting))
             case .forget:
@@ -352,6 +362,8 @@ public enum InputState: Sendable, Hashable {
             // 入力があったらcomposingに戻る
             case .input(let string):
                 return (.appendPieceToMarkedText(string), .transition(.composing))
+            case .keypad(let text):
+                return (.appendDirectToMarkedText(text), .transition(.composing))
             case .space:
                 return (.selectNextReplaceSuggestionCandidate, .fallthrough)
             case .navigation(let direction):
@@ -394,6 +406,13 @@ public enum InputState: Sendable, Hashable {
             case .number(let number):
                 let digit = number.inputString
                 return (.appendToUnicodeInput(digit), .transition(.unicodeInput(codePoint + digit)))
+            case .keypad(let text):
+                // テンキーの数字のみ受け付ける
+                if !text.isEmpty && text.allSatisfy({ $0.isASCII && $0.isNumber }) {
+                    return (.appendToUnicodeInput(text), .transition(.unicodeInput(codePoint + text)))
+                } else {
+                    return (.consume, .fallthrough)
+                }
             case .backspace:
                 if codePoint.isEmpty {
                     return (.cancelUnicodeInput, .transition(.none))
