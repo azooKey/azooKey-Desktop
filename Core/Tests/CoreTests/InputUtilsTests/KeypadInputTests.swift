@@ -66,20 +66,29 @@ private func event(
     }
 }
 
+private struct KeypadPunctuationCase {
+    let keyCode: UInt16
+    let text: String
+    let modifiers: KeyEventCore.ModifierFlag
+}
+
 @Test func testModifiedKeypadPunctuation() {
-    let cases: [(UInt16, String, KeyEventCore.ModifierFlag)] = [
-        (0x4B, "/", [.shift]), (0x4B, "/", [.option]), (0x4B, "/", [.shift, .option]),
-        (0x5F, ",", [.option]), (0x41, ".", [.option])
+    let cases: [KeypadPunctuationCase] = [
+        .init(keyCode: 0x4B, text: "/", modifiers: [.shift]),
+        .init(keyCode: 0x4B, text: "/", modifiers: [.option]),
+        .init(keyCode: 0x4B, text: "/", modifiers: [.shift, .option]),
+        .init(keyCode: 0x5F, text: ",", modifiers: [.option]),
+        .init(keyCode: 0x41, text: ".", modifiers: [.option])
     ]
-    for (keyCode, text, modifiers) in cases {
-        let key = makeKeypadEvent(keyCode: keyCode, text: text, modifiers: modifiers)
+    for testCase in cases {
+        let key = makeKeypadEvent(keyCode: testCase.keyCode, text: testCase.text, modifiers: testCase.modifiers)
         let action = UserAction.getUserAction(eventCore: key, inputLanguage: .japanese,
                                              transformShortcut: .init(key: "s", modifiers: [.control]))
         guard case .keypad(let resolved) = action else {
-            Issue.record("Expected keypad for \(text) with \(modifiers), got \(action)")
+            Issue.record("Expected keypad for \(testCase.text) with \(testCase.modifiers), got \(action)")
             continue
         }
-        #expect(resolved == text)
+        #expect(resolved == testCase.text)
     }
     let slash = makeKeypadEvent(keyCode: 0x4B, text: "/", modifiers: [.shift])
     guard case .suggest = UserAction.getUserAction(eventCore: slash, inputLanguage: .japanese,
