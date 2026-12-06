@@ -62,8 +62,18 @@ public final class SegmentsManager {
     private var zenzaiPersonalizationLevel: Config.ZenzaiPersonalizationLevel.Value {
         Config.ZenzaiPersonalizationLevel().value
     }
-    private var rawCandidates: ConversionResult?
+    private var rawCandidates: ConversionResult? {
+        didSet { self.liveSelectionCandidates = nil }
+    }
+    private var liveSelectionCandidates: [Candidate]?
     private var candidateRightSideContext: String?
+
+    private var liveDisplayedCandidate: Candidate? {
+        guard self.lastOperation != .delete, self.liveConversionEnabled, self.composingText.convertTarget.count > 1 else {
+            return nil
+        }
+        return self.liveSelectionCandidates?.first ?? self.rawCandidates?.mainResults.first
+    }
 
     private var selectionIndex: Int?
     private var didExperienceSegmentEdition = false
@@ -233,10 +243,6 @@ public final class SegmentsManager {
         )
     }
 
-    private func hasDebugTypoCorrectionWeights() -> Bool {
-        DebugTypoCorrectionWeights.hasRequiredWeightFiles(modelDirectoryURL: self.downloadedInputN5LMDir)
-    }
-
     public var azooKeyMemoryDir: URL {
         self.applicationDirectoryURL
     }
@@ -388,17 +394,14 @@ public final class SegmentsManager {
         // ライブ変換がオフの場合は変換候補ウィンドウを出したい
         self.shouldShowCandidateWindow = !self.liveConversionEnabled
         self.updateRawCandidate()
-        guard Config.DebugTypoCorrection().value && self.hasDebugTypoCorrectionWeights() else {
+        guard Config.DebugTypoCorrection().value,
+              count == 1,
+              DebugTypoCorrectionWeights.canReadRequiredWeightFiles(modelDirectoryURL: self.downloadedInputN5LMDir) else {
             self.backspaceAdjustedPredictionCandidate = nil
             self.backspaceTypoCorrectionLock = nil
             return
         }
         let currentConvertTarget = self.composingText.convertTarget
-        guard count == 1 else {
-            self.backspaceAdjustedPredictionCandidate = nil
-            self.backspaceTypoCorrectionLock = nil
-            return
-        }
         if let lock = self.backspaceTypoCorrectionLock {
             self.backspaceAdjustedPredictionCandidate = Self.makeBackspaceTypoCorrectionPredictionCandidate(
                 currentConvertTarget: currentConvertTarget,
@@ -442,6 +445,9 @@ public final class SegmentsManager {
     }
 
     private var rawCandidatesList: [Candidate]? {
+        if let liveSelectionCandidates {
+            return liveSelectionCandidates
+        }
         guard let rawCandidates else {
             return nil
         }
@@ -592,10 +598,52 @@ public final class SegmentsManager {
         self.shouldShowCandidateWindow = true
     }
 
+    @MainActor
+    public func enterCandidateSelection(from inputState: InputState, inputStyle: InputStyle) {
+        let reading = self.composingText.convertTarget
+        let live: Candidate? = if inputState == .composing,
+                                  let candidate = self.liveDisplayedCandidate,
+                                  self.composingText.isWholeComposingText(composingCount: candidate.composingCount) {
+            candidate
+        } else {
+            nil
+        }
+        self.insertCompositionSeparator(inputStyle: inputStyle, skipUpdate: true)
+        self.update(requestRichCandidates: true)
+
+        guard let live else {
+            return
+        }
+        self.selectionIndex = nil
+        // 変換区切りで読みが変わった場合は、新しい読みの候補を使う。
+        guard reading == self.composingText.convertTarget, let candidates = self.rawCandidatesList else {
+            return
+        }
+        self.liveSelectionCandidates = Self.prioritizingLiveCandidate(live, in: candidates, for: self.composingText)
+    }
+
+    static func prioritizingLiveCandidate(_ live: Candidate, in candidates: [Candidate], for composingText: ComposingText) -> [Candidate]? {
+        // ライブ表示の先頭と同じ表記なら、その部分候補から選び始められる。
+        guard let first = candidates.first, !live.text.hasPrefix(first.text) else {
+            return nil
+        }
+        var candidates = candidates
+        var live = live
+        if let index = candidates.firstIndex(where: {
+            $0.text == live.text && composingText.isWholeComposingText(composingCount: $0.composingCount)
+        }) {
+            live = candidates.remove(at: index)
+        } else {
+            // 区切りを含め、確定時には現在の入力全体を消費する。
+            live.composingCount = .inputCount(composingText.input.count)
+        }
+        candidates.insert(live, at: 0)
+        return candidates
+    }
+
     /// - note: 画面更新との整合性を保つため、この関数の実行前に左文脈を取得し、これを引数として与える
     @MainActor public func prefixCandidateCommited(_ candidate: Candidate, leftSideContext: String) {
-        self.withConverter { $0.setCompletedData(candidate) }
-        self.withConverter { $0.updateLearningData(candidate) }
+        self.recordCandidateCommit(candidate)
         // カーソルを右端に移動する
         _ = self.composingText.moveCursorFromCursorPosition(count: self.composingText.convertTarget.count - self.composingText.convertTargetCursorPosition)
         self.composingText.prefixComplete(composingCount: candidate.composingCount)
@@ -610,6 +658,13 @@ public final class SegmentsManager {
                 forcedLeftSideContext: leftSideContext + candidate.text,
                 forcedRightSideContext: self.candidateRightSideContext ?? ""
             )
+        }
+    }
+
+    @MainActor private func recordCandidateCommit(_ candidate: Candidate) {
+        self.withConverter {
+            $0.setCompletedData(candidate)
+            $0.updateLearningData(candidate)
         }
     }
 
@@ -859,8 +914,14 @@ public final class SegmentsManager {
     public func commitMarkedText(inputState: InputState) -> String {
         let markedText = self.getCurrentMarkedText(inputState: inputState)
         let text = markedText.reduce(into: "") {$0.append(contentsOf: $1.content)}
-        if let candidate = self.candidates?.first(where: {$0.text == text}) {
-            self.prefixCandidateCommited(candidate, leftSideContext: "")
+        // The inserted text may include unconverted kana after the selected candidate.
+        let candidate = if inputState == .selecting {
+            self.selectedCandidate
+        } else {
+            self.candidates?.first(where: { $0.text == text })
+        }
+        if let candidate, text.hasPrefix(candidate.text) {
+            self.recordCandidateCommit(candidate)
         }
         self.stopComposition()
         return text
@@ -996,9 +1057,6 @@ public final class SegmentsManager {
 
     @MainActor
     private func requestTypoCorrectionCandidates(composingText targetComposingText: ComposingText, inputStyle: InputStyle) -> [String] {
-        guard Config.DebugTypoCorrection().value && self.hasDebugTypoCorrectionWeights() else {
-            return []
-        }
         guard !targetComposingText.isEmpty else {
             return []
         }
@@ -1109,24 +1167,12 @@ public final class SegmentsManager {
         return (appendText, deleteCount)
     }
 
-    // swiftlint:disable:next cyclomatic_complexity
     public func getCurrentMarkedText(inputState: InputState) -> MarkedText {
         switch inputState {
         case .none, .attachDiacritic:
             return MarkedText(text: [], selectionRange: .notFound)
         case .composing:
-            let text = if self.lastOperation == .delete {
-                // 削除のあとは常にひらがなを示す
-                self.composingText.convertTarget
-            } else if self.liveConversionEnabled,
-                      self.composingText.convertTarget.count > 1,
-                      let firstCandidate = self.rawCandidates?.mainResults.first {
-                // それ以外の場合、ライブ変換が有効なら
-                firstCandidate.text
-            } else {
-                // それ以外
-                self.composingText.convertTarget
-            }
+            let text = self.liveDisplayedCandidate?.text ?? self.composingText.convertTarget
             return MarkedText(text: [.init(content: text, focus: .none)], selectionRange: .notFound)
         case .previewing:
             if let fullCandidate = self.rawCandidates?.mainResults.first,
