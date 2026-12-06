@@ -797,20 +797,22 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
     }
 
     @MainActor
-    func submitCandidate(_ candidate: Candidate) {
+    func submitCandidate(_ candidate: Candidate, explicitSelection: Bool = false) {
         if let client = self.client() {
             // インサートを行う前にコンテキストを取得する
-            let cleanLeftSideContext = self.segmentsManager.getCleanLeftSideContext(maxCount: 30)
+            let cleanLeftSideContext = self.segmentsManager.getCleanLeftSideContext(maxCount: self.segmentsManager.conversionContextLength)
             self.insertTextToClient(candidate.text, client: client)
             // アプリケーションサポートのディレクトリを準備しておく
-            self.segmentsManager.prefixCandidateCommited(candidate, leftSideContext: cleanLeftSideContext ?? "")
+            self.segmentsManager.prefixCandidateCommited(
+                candidate, leftSideContext: cleanLeftSideContext ?? "", explicitSelection: explicitSelection
+            )
         }
     }
 
     @MainActor
     func submitSelectedCandidate() {
         if let candidate = self.segmentsManager.selectedCandidate {
-            self.submitCandidate(candidate)
+            self.submitCandidate(candidate, explicitSelection: true)
             self.segmentsManager.requestResettingSelection()
         }
     }

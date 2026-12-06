@@ -66,6 +66,14 @@ public final class SegmentsManager {
         didSet { self.liveSelectionCandidates = nil }
     }
     private var liveSelectionCandidates: [Candidate]?
+    private var nagamochiOriginalCandidate: NagamochiCompositionHistory.Original?
+    private var nagamochiContext: (left: String?, right: String?)?
+    private struct PendingNagamochiHistory {
+        var composition: NagamochiCompositionHistory
+        let options: ConvertRequestOptions
+        let generation: UInt64
+    }
+    private var nagamochiHistory: PendingNagamochiHistory?
 
     private var liveDisplayedCandidate: Candidate? {
         guard self.lastOperation != .delete, self.liveConversionEnabled, self.composingText.convertTarget.count > 1 else {
@@ -153,6 +161,33 @@ public final class SegmentsManager {
         static let conversion = 30
     }
 
+    private lazy var bundledNagamochi = Nagamochi.bundled(resources: self.resourcesDirectoryURL, frameworks: Bundle.main.privateFrameworksURL)
+
+    private var activeNagamochi: Nagamochi? {
+        self.context.useZenzai && Config.UseNagamochi().value ? self.bundledNagamochi : nil
+    }
+
+    public var conversionContextLength: Int {
+        self.activeNagamochi == nil ? ContextLength.conversion : 40
+    }
+
+    public static var isNagamochiBundled: Bool {
+        guard let resources = Bundle.main.resourceURL else {
+            return false
+        }
+        return Nagamochi.bundled(resources: resources, frameworks: Bundle.main.privateFrameworksURL) != nil
+    }
+
+    @MainActor
+    public static func resetBundledNagamochiHistory(converter: KanaKanjiConverter, memoryDirectory: URL) throws {
+        let directory = Nagamochi.historyDirectory(memoryDirectory: memoryDirectory)
+        guard FileManager.default.fileExists(atPath: directory.path), let resources = Bundle.main.resourceURL,
+              let model = Nagamochi.bundled(resources: resources, frameworks: Bundle.main.privateFrameworksURL) else {
+            return
+        }
+        try converter.resetNagamochiCorrectionHistory(model.mode(historyDirectory: directory))
+    }
+
     public func appendDebugMessage(_ string: String) {
         self.debugCandidates.insert(
             Candidate(
@@ -176,6 +211,15 @@ public final class SegmentsManager {
     ) -> ConvertRequestOptions.ZenzaiMode {
         if !self.context.useZenzai {
             return .off
+        }
+        if let model = self.activeNagamochi {
+            return model.mode(
+                historyDirectory: Config.Learning().value == .nothing
+                    ? nil : Nagamochi.historyDirectory(memoryDirectory: self.azooKeyMemoryDir),
+                left: leftSideContext,
+                right: rightSideContext,
+                requestRichCandidates: requestRichCandidates
+            )
         }
         return .on(
             weight: self.resourcesDirectoryURL.appendingPathComponent("ggml-model-Q5_K_M.gguf", isDirectory: false),
@@ -236,7 +280,7 @@ public final class SegmentsManager {
                 rightSideContext: rightSideContext,
                 requestRichCandidates: requestRichCandidates
             ),
-            experimentalZenzaiPredictiveInput: true,
+            experimentalZenzaiPredictiveInput: self.activeNagamochi == nil,
             typoCorrectionMode: .automatic,
             metadata: self.metadata
         )
@@ -283,6 +327,9 @@ public final class SegmentsManager {
     @MainActor
     /// この入力を打ち切る
     public func stopComposition() {
+        self.commitNagamochiHistory()
+        self.nagamochiOriginalCandidate = nil
+        self.nagamochiContext = nil
         self.composingText.stopComposition()
         self.withConverter { $0.stopComposition() }
         self.rawCandidates = nil
@@ -328,6 +375,7 @@ public final class SegmentsManager {
 
     @MainActor
     public func insertAtCursorPosition(_ string: String, inputStyle: InputStyle) {
+        self.nagamochiOriginalCandidate = nil
         self.lastInputStyle = inputStyle
         self.composingText.insertAtCursorPosition(string, inputStyle: inputStyle)
         self.lastOperation = .insert
@@ -338,6 +386,7 @@ public final class SegmentsManager {
 
     @MainActor
     public func insertAtCursorPosition(pieces: [InputPiece], inputStyle: InputStyle) {
+        self.nagamochiOriginalCandidate = nil
         self.lastInputStyle = inputStyle
         self.composingText.insertAtCursorPosition(pieces.map { .init(piece: $0, inputStyle: inputStyle) })
         self.lastOperation = .insert
@@ -348,6 +397,7 @@ public final class SegmentsManager {
 
     @MainActor
     public func editSegment(count: Int) {
+        self.rememberNagamochiOriginalCandidate()
         // 現在選ばれているprefix candidateが存在する場合、まずそれに合わせてカーソルを移動する
         if let selectionIndex, let candidates, candidates.indices.contains(selectionIndex) {
             var afterComposingText = self.composingText
@@ -379,6 +429,7 @@ public final class SegmentsManager {
 
     @MainActor
     public func deleteBackwardFromCursorPosition(count: Int = 1) {
+        self.nagamochiOriginalCandidate = nil
         var previousComposingText = self.composingText.prefixToCursorPosition()
         if !self.composingText.isAtEndIndex {
             // 右端に持っていく
@@ -573,8 +624,10 @@ public final class SegmentsManager {
 
         self.withConverter { $0.importDynamicUserDictionary([], shortcuts: dynamicShortcuts) }
 
-        let leftSideContext = forcedLeftSideContext ?? self.getCleanLeftSideContext(maxCount: ContextLength.conversion)
-        let rightSideContext = forcedRightSideContext ?? self.getCleanRightSideContext(maxCount: ContextLength.conversion)
+        let contextLength = self.conversionContextLength
+        let leftSideContext = forcedLeftSideContext ?? self.getCleanLeftSideContext(maxCount: contextLength)
+        let rightSideContext = forcedRightSideContext ?? self.getCleanRightSideContext(maxCount: contextLength)
+        self.nagamochiContext = (leftSideContext, rightSideContext)
         let result = self.withConverter { converter in
             converter.requestCandidates(
                 self.composingText,
@@ -597,6 +650,7 @@ public final class SegmentsManager {
 
     @MainActor
     public func enterCandidateSelection(from inputState: InputState, inputStyle: InputStyle) {
+        self.rememberNagamochiOriginalCandidate()
         let reading = self.composingText.convertTarget
         let live: Candidate? = if inputState == .composing,
                                   let candidate = self.liveDisplayedCandidate,
@@ -639,17 +693,105 @@ public final class SegmentsManager {
     }
 
     /// - note: 画面更新との整合性を保つため、この関数の実行前に左文脈を取得し、これを引数として与える
-    @MainActor public func prefixCandidateCommited(_ candidate: Candidate, leftSideContext: String) {
+    @MainActor public func prefixCandidateCommited(_ candidate: Candidate, leftSideContext: String, explicitSelection: Bool = false) {
+        var remaining = self.composingText
+        remaining.prefixComplete(composingCount: candidate.composingCount)
+        self.stageNagamochiCandidate(candidate, remaining: remaining.convertTarget, explicitSelection: explicitSelection)
         self.recordCandidateCommit(candidate)
-        self.composingText.prefixComplete(composingCount: candidate.composingCount)
+        self.composingText = remaining
 
-        if !self.composingText.isEmpty {
+        if self.composingText.isEmpty {
+            self.commitNagamochiHistory()
+            self.nagamochiOriginalCandidate = nil
+        } else {
             // カーソルを右端に移動する
             _ = self.composingText.moveCursorFromCursorPosition(count: self.composingText.convertTarget.count - self.composingText.convertTargetCursorPosition)
             self.didExperienceSegmentEdition = false
             self.shouldShowCandidateWindow = true
             self.selectionIndex = nil
             self.updateRawCandidate(requestRichCandidates: true, forcedLeftSideContext: leftSideContext + candidate.text)
+        }
+    }
+
+    private func rememberNagamochiOriginalCandidate() {
+        guard self.activeNagamochi != nil, self.nagamochiOriginalCandidate == nil, self.nagamochiHistory == nil,
+              let candidate = self.liveDisplayedCandidate ?? self.rawCandidates?.mainResults.first(where: {
+                  self.composingText.isWholeComposingText(composingCount: $0.composingCount)
+              }), self.composingText.isWholeComposingText(composingCount: candidate.composingCount) else {
+            return
+        }
+        self.nagamochiOriginalCandidate = .init(
+            reading: self.composingText.convertTarget, surface: candidate.text,
+            terms: Set(ZenzaiCheckpointTerm.fromConfirmedCandidate(candidate, includeWords: true))
+        )
+    }
+
+    @MainActor private func stageNagamochiCandidate(_ candidate: Candidate, remaining: String, explicitSelection: Bool) {
+        guard self.activeNagamochi != nil, Config.Learning().value == .inputAndOutput else {
+            return
+        }
+        self.rememberNagamochiOriginalCandidate()
+        let input = self.composingText.convertTarget
+        let reading = input.hasSuffix(remaining) ? String(input.dropLast(remaining.count)) : nil
+        let candidateReading = candidate.data.map(\.ruby).joined()
+        let first = self.rawCandidatesList?.first { $0.data.map(\.ruby).joined() == candidateReading }
+        let changedWhole = remaining.isEmpty && self.nagamochiHistory == nil && self.nagamochiOriginalCandidate.map {
+            $0.reading == input && $0.surface != candidate.text
+        } == true
+        let correctionReading: String? = if explicitSelection, NagamochiCompositionHistory.canRecord(candidateReading),
+                                            changedWhole || first.map({ $0.text != candidate.text }) == true {
+            candidateReading
+        } else {
+            nil
+        }
+        let unchangedTerms = if changedWhole {
+            self.nagamochiOriginalCandidate?.terms ?? []
+        } else if let first, correctionReading != nil {
+            Set(ZenzaiCheckpointTerm.fromConfirmedCandidate(first, includeWords: true))
+        } else {
+            Set<ZenzaiCheckpointTerm>()
+        }
+        let terms = ZenzaiCheckpointTerm.fromConfirmedCandidate(candidate, includeWords: true).filter { !unchangedTerms.contains($0) }
+        let part = NagamochiCompositionHistory.Part(reading: reading, surface: candidate.text, correctionReading: correctionReading, terms: terms)
+        self.stageNagamochiPart(candidate.isLearningTarget ? part : nil, explicitSelection: explicitSelection)
+    }
+
+    @MainActor private func stageNagamochiPart(_ part: NagamochiCompositionHistory.Part?, explicitSelection: Bool = false) {
+        guard self.activeNagamochi != nil, Config.Learning().value == .inputAndOutput else {
+            return
+        }
+        let generation = self.kanaKanjiConverter.zenzaiCorrectionHistoryGeneration
+        if self.nagamochiHistory?.generation != generation {
+            let options = self.options(
+                leftSideContext: self.nagamochiContext?.left, rightSideContext: self.nagamochiContext?.right,
+                requestRichCandidates: false, requireJapanesePrediction: .disabled, requireEnglishPrediction: .disabled
+            )
+            self.nagamochiHistory = .init(composition: .init(original: self.nagamochiOriginalCandidate), options: options, generation: generation)
+        }
+        if explicitSelection {
+            self.nagamochiHistory?.composition.hasExplicitSelection = true
+        }
+        let recordablePart = part.flatMap { NagamochiCompositionHistory.canRecord($0.surface) ? $0 : nil }
+        self.nagamochiHistory?.composition.parts.append(recordablePart)
+    }
+
+    @MainActor private func commitNagamochiHistory() {
+        defer { self.nagamochiHistory = nil }
+        guard let history = self.nagamochiHistory, self.activeNagamochi != nil,
+              Config.Learning().value == .inputAndOutput,
+              history.generation == self.kanaKanjiConverter.zenzaiCorrectionHistoryGeneration else {
+            return
+        }
+        let batch = history.composition.batch()
+        guard !batch.records.isEmpty else {
+            return
+        }
+        self.withConverter { converter in
+            do {
+                try converter.recordNagamochiHistory(batch.records, options: history.options, correctionTerms: batch.correctionTerms)
+            } catch {
+                NSLog("Could not save Nagamochi history: %@", error.localizedDescription)
+            }
         }
     }
 
@@ -913,7 +1055,18 @@ public final class SegmentsManager {
             self.candidates?.first(where: { $0.text == text })
         }
         if let candidate, text.hasPrefix(candidate.text) {
+            if self.activeNagamochi != nil {
+                var remaining = self.composingText
+                remaining.prefixComplete(composingCount: candidate.composingCount)
+                self.stageNagamochiCandidate(candidate, remaining: remaining.convertTarget, explicitSelection: inputState == .selecting)
+                let trailing = String(text.dropFirst(candidate.text.count))
+                if !trailing.isEmpty {
+                    self.stageNagamochiPart(.init(reading: remaining.convertTarget, surface: trailing, correctionReading: nil, terms: []))
+                }
+            }
             self.recordCandidateCommit(candidate)
+        } else if inputState == .composing, !text.isEmpty {
+            self.stageNagamochiPart(.init(reading: self.composingText.convertTarget, surface: text, correctionReading: nil, terms: []))
         }
         self.stopComposition()
         return text

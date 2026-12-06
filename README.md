@@ -112,6 +112,8 @@ ls -lh azooKeyMac/Resources/zenz-v3.1-small-gguf/ggml-model-Q5_K_M.gguf
 
 開発中はazooKeyのプロセスをkillすることで最新版を反映することが出来ます。また、必要に応じて入力ソースからazooKeyを削除して再度追加する、macOSからログアウトして再ログインするなど、リセットが必要になる場合があります。
 
+Apple Silicon で Nagamochi も試す場合は、[Nagamochi 対応ビルドの手順](Docs/Nagamochi.md)を参照してください。
+
 ### 開発時のトラブルシューティング
 
 `install.sh`でビルドが成功しない場合、以下をご確認ください。
