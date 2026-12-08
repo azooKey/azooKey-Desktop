@@ -12,13 +12,29 @@ import Foundation
 /// アプリは名指しせず、入力先の状態だけで判定する。
 public enum CommitCompositionPolicy {
     /// `commitComposition` が呼ばれても確定せず、未確定文字列を続けるべきか
+    ///
+    /// 入力先への問い合わせは同期で行われ、時間がかかることがある（#395）。
+    /// そのため値ではなくクロージャで受け取り、`markedRange` → `selectedRange` → `clientLength` の順に、
+    /// 判定に必要なときだけ呼ぶ。判定がついた時点で、残りは呼ばない。
     /// - Parameters:
-    ///   - markedRange: 入力先の未確定範囲（`IMKTextInput.markedRange()`）
-    ///   - selectedRange: 入力先の選択範囲（`IMKTextInput.selectedRange()`）
-    ///   - clientLength: 入力先の文字数（`IMKTextInput.length()`）
-    public static func shouldKeepComposition(markedRange: NSRange, selectedRange: NSRange, clientLength: Int) -> Bool {
-        let clientStillHasMarkedText = markedRange.location != NSNotFound && markedRange.length > 0
-        let clientReportsNoText = clientLength == 0 && selectedRange.location == NSNotFound
-        return clientStillHasMarkedText && clientReportsNoText
+    ///   - markedRange: 入力先の未確定範囲を返す（`IMKTextInput.markedRange()`）
+    ///   - selectedRange: 入力先の選択範囲を返す（`IMKTextInput.selectedRange()`）。未確定範囲が空でないときだけ呼ぶ
+    ///   - clientLength: 入力先の文字数を返す（`IMKTextInput.length()`）。選択範囲が `NSNotFound` のときだけ呼ぶ
+    public static func shouldKeepComposition(
+        markedRange: () -> NSRange,
+        selectedRange: () -> NSRange,
+        clientLength: () -> Int
+    ) -> Bool {
+        // 入力先に未確定文字列がなければ、これまでどおり確定する
+        let marked = markedRange()
+        guard marked.location != NSNotFound, marked.length > 0 else {
+            return false
+        }
+        // 選択範囲が取れれば、入力先は普通に取れているので確定する
+        guard selectedRange().location == NSNotFound else {
+            return false
+        }
+        // 文字数も 0 なら、入力先は食い違った状態にある
+        return clientLength() == 0
     }
 }
