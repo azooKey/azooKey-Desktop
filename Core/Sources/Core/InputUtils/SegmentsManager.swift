@@ -12,6 +12,7 @@ public final class SegmentsManager {
     ) {
         self.kanaKanjiConverter = kanaKanjiConverter
         self.conversionSessionID = kanaKanjiConverter.createSession()
+        self.remainderConversionSessionID = kanaKanjiConverter.createSession()
         self.applicationDirectoryURL = applicationDirectoryURL
         self.containerURL = containerURL
         self.context = context
@@ -32,16 +33,22 @@ public final class SegmentsManager {
     public weak var delegate: (any SegmentManagerDelegate)?
     private let kanaKanjiConverter: KanaKanjiConverter
     private let conversionSessionID: KanaKanjiConverter.ConversionSessionID
+    /// 候補選択中に後ろの文節を変換し直すためのセッション。入力中の変換のキャッシュを保つため分ける。
+    private let remainderConversionSessionID: KanaKanjiConverter.ConversionSessionID
 
     deinit {
         self.kanaKanjiConverter.removeSession(self.conversionSessionID)
+        self.kanaKanjiConverter.removeSession(self.remainderConversionSessionID)
     }
 
     /// 辞書・モデルは共有し、変換中の状態は入力セッションごとに分離する。
     @MainActor
-    private func withConverter<Result>(_ operation: (KanaKanjiConverter) -> Result) -> Result {
+    private func withConverter<Result>(
+        session sessionID: KanaKanjiConverter.ConversionSessionID? = nil,
+        _ operation: (KanaKanjiConverter) -> Result
+    ) -> Result {
         do {
-            return try self.kanaKanjiConverter.withSession(self.conversionSessionID) {
+            return try self.kanaKanjiConverter.withSession(sessionID ?? self.conversionSessionID) {
                 operation(self.kanaKanjiConverter)
             }
         } catch {
@@ -63,9 +70,17 @@ public final class SegmentsManager {
         Config.ZenzaiPersonalizationLevel().value
     }
     private var rawCandidates: ConversionResult? {
-        didSet { self.liveSelectionCandidates = nil }
+        didSet {
+            self.liveSelectionCandidates = nil
+            self.wholeConversion = nil
+            self.convertedRemainders = [:]
+        }
     }
     private var liveSelectionCandidates: [Candidate]?
+    /// 候補選択中に、選んでいる文節より後ろの表示と確定に使う全文の変換結果
+    private var wholeConversion: Candidate?
+    /// 全文の変換結果を使えない場合に、後ろの読みを変換し直した結果
+    private var convertedRemainders: [String: Candidate?] = [:]
 
     private var liveDisplayedCandidate: Candidate? {
         guard self.lastOperation != .delete, self.liveConversionEnabled, self.composingText.convertTarget.count > 1 else {
@@ -348,6 +363,10 @@ public final class SegmentsManager {
 
     @MainActor
     public func editSegment(count: Int) {
+        // 区切りを変えても、後ろの表示には区切る前の全文の変換結果を使う
+        let wholeConversion = self.wholeConversion ?? (self.liveDisplayedCandidate ?? self.rawCandidates?.mainResults.first).flatMap {
+            self.composingText.isWholeComposingText(composingCount: $0.composingCount) ? $0 : nil
+        }
         // 現在選ばれているprefix candidateが存在する場合、まずそれに合わせてカーソルを移動する
         if let selectionIndex, let candidates, candidates.indices.contains(selectionIndex) {
             var afterComposingText = self.composingText
@@ -375,6 +394,7 @@ public final class SegmentsManager {
         self.shouldShowCandidateWindow = true
         self.selectionIndex = nil
         self.updateRawCandidate()
+        self.wholeConversion = wholeConversion
     }
 
     @MainActor
@@ -602,18 +622,25 @@ public final class SegmentsManager {
                                   let candidate = self.liveDisplayedCandidate,
                                   self.composingText.isWholeComposingText(composingCount: candidate.composingCount) {
             candidate
+        } else if inputState == .previewing {
+            // 候補選択から戻った.previewingでは、表示中の変換結果を引き継ぐ
+            self.wholeConversion
         } else {
             nil
         }
         self.insertCompositionSeparator(inputStyle: inputStyle, skipUpdate: true)
         self.update(requestRichCandidates: true)
 
+        // 変換区切りで読みが変わった場合は、新しい読みの候補を使う。
+        let isSameReading = reading == self.composingText.convertTarget
+        self.wholeConversion = (isSameReading ? live : nil) ?? self.rawCandidates?.mainResults.first {
+            self.composingText.isWholeComposingText(composingCount: $0.composingCount)
+        }
         guard let live else {
             return
         }
         self.selectionIndex = nil
-        // 変換区切りで読みが変わった場合は、新しい読みの候補を使う。
-        guard reading == self.composingText.convertTarget, let candidates = self.rawCandidatesList else {
+        guard isSameReading, let candidates = self.rawCandidatesList else {
             return
         }
         self.liveSelectionCandidates = Self.prioritizingLiveCandidate(live, in: candidates, for: self.composingText)
@@ -640,8 +667,10 @@ public final class SegmentsManager {
 
     /// - note: 画面更新との整合性を保つため、この関数の実行前に左文脈を取得し、これを引数として与える
     @MainActor public func prefixCandidateCommited(_ candidate: Candidate, leftSideContext: String) {
+        let remainder = self.remainder(after: candidate).candidate
         self.recordCandidateCommit(candidate)
         self.composingText.prefixComplete(composingCount: candidate.composingCount)
+        self.wholeConversion = nil
 
         if !self.composingText.isEmpty {
             // カーソルを右端に移動する
@@ -650,6 +679,82 @@ public final class SegmentsManager {
             self.shouldShowCandidateWindow = true
             self.selectionIndex = nil
             self.updateRawCandidate(requestRichCandidates: true, forcedLeftSideContext: leftSideContext + candidate.text)
+            // 候補選択中に表示していた残りの変換結果を引き継ぐ
+            if let remainder {
+                self.wholeConversion = remainder
+                self.liveSelectionCandidates = self.rawCandidatesList.flatMap {
+                    Self.prioritizingLiveCandidate(remainder, in: $0, for: self.composingText)
+                }
+            }
+        }
+    }
+
+    /// 選んだ候補より後ろの表示と確定に使う文字列と、その変換結果。変換結果がなければ読みを返す
+    @MainActor
+    private func remainder(after candidate: Candidate) -> (text: String, candidate: Candidate?) {
+        var afterComposingText = self.composingText
+        afterComposingText.prefixComplete(composingCount: candidate.composingCount)
+        let reading = afterComposingText.convertTarget
+        guard !reading.isEmpty else {
+            return (reading, nil)
+        }
+        // 全文の変換結果の単語の区切りが合えば、その後ろの部分を使う
+        if let wholeConversion,
+           let converted = Self.remainderCandidate(
+               of: wholeConversion,
+               wholeReading: self.composingText.convertTarget,
+               remainderReading: reading,
+               composingCount: .inputCount(afterComposingText.input.count)
+           ) {
+            return (converted.text, converted)
+        }
+        // 合わない場合だけ後ろを変換し直す
+        let converted = if let cached = self.convertedRemainders[reading] {
+            cached
+        } else {
+            self.convertRemainder(afterComposingText)
+        }
+        self.convertedRemainders[reading] = converted
+        return (converted?.text ?? reading, converted)
+    }
+
+    /// 全文の候補から、読みの末尾`remainderReading`に当たる単語列を取り出す。単語の区切りが合わなければnil
+    static func remainderCandidate(of whole: Candidate, wholeReading: String, remainderReading: String, composingCount: ComposingCount) -> Candidate? {
+        guard whole.text == whole.data.map(\.word).joined(),
+              whole.data.map(\.ruby).joined() == wholeReading.toKatakana(),
+              wholeReading.hasSuffix(remainderReading) else {
+            return nil
+        }
+        let prefixRuby = String(wholeReading.dropLast(remainderReading.count)).toKatakana()
+        var ruby = ""
+        for index in whole.data.indices {
+            if ruby == prefixRuby {
+                let data = Array(whole.data[index...])
+                return Candidate(text: data.map(\.word).joined(), value: whole.value, composingCount: composingCount, lastMid: whole.lastMid, data: data)
+            }
+            ruby += whole.data[index].ruby
+        }
+        return nil
+    }
+
+    /// 候補を変えるたびに走りうるため、Zenzaiを使わずに変換する
+    @MainActor
+    private func convertRemainder(_ composingText: ComposingText) -> Candidate? {
+        var composingText = composingText
+        _ = composingText.moveCursorFromCursorPosition(count: composingText.convertTarget.count - composingText.convertTargetCursorPosition)
+        var options = self.options(
+            leftSideContext: nil,
+            rightSideContext: nil,
+            requestRichCandidates: false,
+            requireJapanesePrediction: .disabled,
+            requireEnglishPrediction: .disabled
+        )
+        options.zenzaiMode = .off
+        let result = self.withConverter(session: self.remainderConversionSessionID) {
+            $0.requestCandidates(composingText, options: options)
+        }
+        return result.mainResults.first {
+            composingText.isWholeComposingText(composingCount: $0.composingCount)
         }
     }
 
@@ -906,17 +1011,17 @@ public final class SegmentsManager {
     public func commitMarkedText(inputState: InputState) -> String {
         let markedText = self.getCurrentMarkedText(inputState: inputState)
         if inputState == .selecting, let candidate = self.selectedCandidate {
-            // 選んだ候補を確定し、残りはEnterで確定した場合と同じ変換結果で確定する
-            let leftSideContext = self.getCleanLeftSideContext(maxCount: ContextLength.conversion) ?? ""
-            self.prefixCandidateCommited(candidate, leftSideContext: leftSideContext)
-            if self.composingText.isEmpty {
-                self.stopComposition()
-                return candidate.text
+            // 表示と同じく、選んだ候補と残りの変換結果を確定する
+            let remainder = self.remainder(after: candidate)
+            self.recordCandidateCommit(candidate)
+            if let converted = remainder.candidate {
+                self.recordCandidateCommit(converted)
             }
-            return candidate.text + self.commitMarkedText(inputState: .previewing)
+            self.stopComposition()
+            return candidate.text + remainder.text
         }
         let text = markedText.reduce(into: "") {$0.append(contentsOf: $1.content)}
-        if let candidate = self.candidates?.first(where: { $0.text == text }) {
+        if let candidate = self.candidates?.first(where: { $0.text == text }) ?? self.wholeConversion.flatMap({ $0.text == text ? $0 : nil }) {
             self.recordCandidateCommit(candidate)
         }
         self.stopComposition()
@@ -1163,6 +1268,7 @@ public final class SegmentsManager {
         return (appendText, deleteCount)
     }
 
+    @MainActor
     public func getCurrentMarkedText(inputState: InputState) -> MarkedText {
         switch inputState {
         case .none, .attachDiacritic:
@@ -1171,7 +1277,10 @@ public final class SegmentsManager {
             let text = self.liveDisplayedCandidate?.text ?? self.composingText.convertTarget
             return MarkedText(text: [.init(content: text, focus: .none)], selectionRange: .notFound)
         case .previewing:
-            if let fullCandidate = self.rawCandidates?.mainResults.first,
+            if let wholeConversion {
+                // 候補選択中に表示していた変換結果を引き継ぐ
+                return MarkedText(text: [.init(content: wholeConversion.text, focus: .none)], selectionRange: .notFound)
+            } else if let fullCandidate = self.rawCandidates?.mainResults.first,
                self.composingText.isWholeComposingText(composingCount: fullCandidate.composingCount) {
                 return MarkedText(text: [.init(content: fullCandidate.text, focus: .none)], selectionRange: .notFound)
             } else {
@@ -1180,12 +1289,11 @@ public final class SegmentsManager {
         case .selecting:
             if let candidates, !candidates.isEmpty {
                 self.selectionIndex = min(self.selectionIndex ?? 0, candidates.count - 1)
-                var afterComposingText = self.composingText
-                afterComposingText.prefixComplete(composingCount: candidates[self.selectionIndex!].composingCount)
+                let remainder = self.remainder(after: candidates[self.selectionIndex!])
                 return MarkedText(
                     text: [
                         .init(content: candidates[self.selectionIndex!].text, focus: .focused),
-                        .init(content: afterComposingText.convertTarget, focus: .unfocused)
+                        .init(content: remainder.text, focus: .unfocused)
                     ],
                     selectionRange: NSRange(location: candidates[self.selectionIndex!].text.count, length: 0)
                 )

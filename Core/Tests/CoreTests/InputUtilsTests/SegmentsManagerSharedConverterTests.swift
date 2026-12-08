@@ -123,7 +123,7 @@ import Testing
 }
 
 @MainActor
-@Test func committingSelectedPrefixConvertsRemainderLikeEnter() throws {
+@Test func committingSelectedPrefixUsesDisplayedRemainder() throws {
     func makeManagerSelectingFirstSegment() throws -> (SegmentsManager, Candidate) {
         let manager = SegmentsManager(
             kanaKanjiConverter: .withDefaultDictionary(),
@@ -141,12 +141,12 @@ import Testing
         return (manager, candidates[index])
     }
 
-    // Enterで選んだ候補を確定した場合に、残りが.previewingで表示される内容
+    // Enterで選んだ候補を確定しても、残りは候補選択中の表示のまま.previewingに引き継がれる
     let (enterManager, candidate) = try makeManagerSelectingFirstSegment()
-    #expect(enterManager.getCurrentMarkedText(inputState: .selecting).map(\.content) == ["東京", "にいく"])
-    enterManager.prefixCandidateCommited(candidate, leftSideContext: "")
-    let remainder = enterManager.getCurrentMarkedText(inputState: .previewing).map(\.content).joined()
+    let remainder = try #require(enterManager.getCurrentMarkedText(inputState: .selecting).map(\.content).last)
     #expect(remainder != "にいく")
+    enterManager.prefixCandidateCommited(candidate, leftSideContext: "")
+    #expect(enterManager.getCurrentMarkedText(inputState: .previewing).map(\.content) == [remainder])
 
     let (manager, _) = try makeManagerSelectingFirstSegment()
     #expect(manager.commitMarkedText(inputState: .selecting) == "東京" + remainder)

@@ -745,6 +745,7 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         return rect.origin
     }
 
+    @MainActor
     func refreshMarkedText() {
         let highlight = self.mark(
             forStyle: kTSMHiliteSelectedConvertedText,
