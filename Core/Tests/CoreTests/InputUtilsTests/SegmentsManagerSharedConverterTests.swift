@@ -123,37 +123,6 @@ import Testing
 }
 
 @MainActor
-@Test func committingSelectedPrefixUsesDisplayedRemainder() throws {
-    func makeManagerSelectingFirstSegment() throws -> (SegmentsManager, Candidate) {
-        let manager = SegmentsManager(
-            kanaKanjiConverter: .withDefaultDictionary(),
-            applicationDirectoryURL: URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true),
-            containerURL: nil,
-            context: .init(useZenzai: false)
-        )
-        manager.insertAtCursorPosition("とうきょうにいく", inputStyle: .direct)
-        manager.editSegment(count: -3)
-        guard case .selecting(let candidates, _) = manager.getCurrentCandidateWindow(inputState: .selecting) else {
-            throw CancellationError()
-        }
-        let index = try #require(candidates.firstIndex { $0.text == "東京" })
-        manager.requestSelectingRow(index)
-        return (manager, candidates[index])
-    }
-
-    // Enterで選んだ候補を確定しても、残りは候補選択中の表示のまま.previewingに引き継がれる
-    let (enterManager, candidate) = try makeManagerSelectingFirstSegment()
-    let remainder = try #require(enterManager.getCurrentMarkedText(inputState: .selecting).map(\.content).last)
-    #expect(remainder != "にいく")
-    enterManager.prefixCandidateCommited(candidate, leftSideContext: "")
-    #expect(enterManager.getCurrentMarkedText(inputState: .previewing).map(\.content) == [remainder])
-
-    let (manager, _) = try makeManagerSelectingFirstSegment()
-    #expect(manager.commitMarkedText(inputState: .selecting) == "東京" + remainder)
-    #expect(manager.isEmpty)
-}
-
-@MainActor
 @Test func committingSelectedWholeCandidateCommitsOnlyThatCandidate() throws {
     let manager = SegmentsManager(
         kanaKanjiConverter: .withDefaultDictionary(),

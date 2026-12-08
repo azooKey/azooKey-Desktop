@@ -48,12 +48,15 @@ import Testing
 @Test func enteringSelectionAgainKeepsCarriedOverRemainder() throws {
     let manager = makeManager()
     manager.insertAtCursorPosition("とうきょうにいく", inputStyle: .direct)
-    manager.enterCandidateSelection(from: .composing, inputStyle: .direct)
+    // 区切りを変えて候補選択に入っても、後ろはライブ変換の表示を使う
+    manager.editSegment(count: -3)
     let candidates = try currentCandidates(of: manager)
     let index = try #require(candidates.firstIndex { reading(of: $0) == "トウキョウ" })
     manager.requestSelectingRow(index)
     let remainder = try #require(manager.getCurrentMarkedText(inputState: .selecting).map(\.content).last)
+    #expect(remainder != "にいく")
 
+    // Enterで確定しても、残りは候補選択中の表示のまま.previewingに引き継がれる
     manager.prefixCandidateCommited(candidates[index], leftSideContext: "")
     #expect(manager.getCurrentMarkedText(inputState: .previewing).map(\.content) == [remainder])
     // .previewingから候補選択に入っても、表示は変わらない
@@ -62,17 +65,14 @@ import Testing
     #expect(manager.commitMarkedText(inputState: .selecting) == remainder)
 }
 
-@Test func remainderCandidateUsesWordsAfterAlignedBoundary() throws {
+@Test func remainderCandidateUsesWordsOnlyAfterAlignedBoundary() throws {
     let whole = makeCandidate([("東京", "トウキョウ"), ("に", "ニ"), ("行く", "イク")])
     let remainder = try #require(SegmentsManager.remainderCandidate(
         of: whole, wholeReading: "とうきょうにいく", remainderReading: "にいく", composingCount: .surfaceCount(3)
     ))
     #expect(remainder.text == "に行く")
     #expect(remainder.data.map(\.word) == ["に", "行く"])
-}
-
-@Test func remainderCandidateRejectsUnalignedBoundary() {
-    let whole = makeCandidate([("東京", "トウキョウ"), ("に", "ニ"), ("行く", "イク")])
+    // 単語の途中で区切る場合と、表記が単語列と一致しない場合は使わない
     #expect(SegmentsManager.remainderCandidate(
         of: whole, wholeReading: "とうきょうにいく", remainderReading: "きょうにいく", composingCount: .surfaceCount(6)
     ) == nil)

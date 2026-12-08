@@ -701,10 +701,10 @@ public final class SegmentsManager {
         // 全文の変換結果の単語の区切りが合えば、その後ろの部分を使う
         if let wholeConversion,
            let converted = Self.remainderCandidate(
-               of: wholeConversion,
-               wholeReading: self.composingText.convertTarget,
-               remainderReading: reading,
-               composingCount: .inputCount(afterComposingText.input.count)
+            of: wholeConversion,
+            wholeReading: self.composingText.convertTarget,
+            remainderReading: reading,
+            composingCount: .inputCount(afterComposingText.input.count)
            ) {
             return (converted.text, converted)
         }
@@ -1281,7 +1281,7 @@ public final class SegmentsManager {
                 // 候補選択中に表示していた変換結果を引き継ぐ
                 return MarkedText(text: [.init(content: wholeConversion.text, focus: .none)], selectionRange: .notFound)
             } else if let fullCandidate = self.rawCandidates?.mainResults.first,
-               self.composingText.isWholeComposingText(composingCount: fullCandidate.composingCount) {
+                      self.composingText.isWholeComposingText(composingCount: fullCandidate.composingCount) {
                 return MarkedText(text: [.init(content: fullCandidate.text, focus: .none)], selectionRange: .notFound)
             } else {
                 return MarkedText(text: [.init(content: self.composingText.convertTarget, focus: .none)], selectionRange: .notFound)
