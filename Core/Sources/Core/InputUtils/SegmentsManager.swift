@@ -905,14 +905,18 @@ public final class SegmentsManager {
     @MainActor
     public func commitMarkedText(inputState: InputState) -> String {
         let markedText = self.getCurrentMarkedText(inputState: inputState)
-        let text = markedText.reduce(into: "") {$0.append(contentsOf: $1.content)}
-        // The inserted text may include unconverted kana after the selected candidate.
-        let candidate = if inputState == .selecting {
-            self.selectedCandidate
-        } else {
-            self.candidates?.first(where: { $0.text == text })
+        if inputState == .selecting, let candidate = self.selectedCandidate {
+            // 選んだ候補を確定し、残りはEnterで確定した場合と同じ変換結果で確定する
+            let leftSideContext = self.getCleanLeftSideContext(maxCount: ContextLength.conversion) ?? ""
+            self.prefixCandidateCommited(candidate, leftSideContext: leftSideContext)
+            if self.composingText.isEmpty {
+                self.stopComposition()
+                return candidate.text
+            }
+            return candidate.text + self.commitMarkedText(inputState: .previewing)
         }
-        if let candidate, text.hasPrefix(candidate.text) {
+        let text = markedText.reduce(into: "") {$0.append(contentsOf: $1.content)}
+        if let candidate = self.candidates?.first(where: { $0.text == text }) {
             self.recordCandidateCommit(candidate)
         }
         self.stopComposition()

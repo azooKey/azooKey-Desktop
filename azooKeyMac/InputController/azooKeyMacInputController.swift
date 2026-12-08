@@ -524,14 +524,9 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             // 状態遷移は clientActionCallback で行われるので、ここでは何もしない
             break
         case .submitSelectedCandidateAndEnterUnicodeInputMode:
-            // 選択中の候補を確定
-            self.submitSelectedCandidate()
-            // 残りのテキストがあればひらがなのまま確定
-            if !self.segmentsManager.isEmpty {
-                let text = self.segmentsManager.convertTarget
-                self.insertTextToClient(text, client: client)
-                self.segmentsManager.stopComposition()
-            }
+            // 選択中の候補と、残りの変換結果を確定
+            let text = self.segmentsManager.commitMarkedText(inputState: self.inputState)
+            self.insertTextToClient(text, client: client)
         // MARK: 特殊ケース
         case .consume:
             // 何もせず先に進む
