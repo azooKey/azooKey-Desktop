@@ -80,15 +80,9 @@ struct ConfigWindow: View {
         }
     }
 
-    private var debugTypoCorrectionModelDirectoryURL: URL {
-        DebugTypoCorrectionWeights.modelDirectoryURL(
+    private var debugTypoCorrectionWeightURL: URL {
+        DebugTypoCorrectionWeights.weightURL(
             azooKeyApplicationSupportDirectoryURL: self.azooKeyApplicationSupportDirectoryURL
-        )
-    }
-
-    private var legacyDebugTypoCorrectionModelDirectoryURL: URL {
-        DebugTypoCorrectionWeights.modelDirectoryURL(
-            azooKeyApplicationSupportDirectoryURL: self.legacyAzooKeyApplicationSupportDirectoryURL
         )
     }
 
@@ -108,18 +102,16 @@ struct ConfigWindow: View {
 
     @MainActor
     private func refreshDebugTypoCorrectionState() async {
-        let modelDirectoryURL = self.debugTypoCorrectionModelDirectoryURL
-        let legacyModelDirectoryURL = self.legacyDebugTypoCorrectionModelDirectoryURL
-        let state = await Task.detached(priority: .utility) { () -> DebugTypoCorrectionState in
-            Self.migrateLegacyDebugTypoCorrectionWeightsIfNeeded(
-                from: legacyModelDirectoryURL,
-                to: modelDirectoryURL
-            )
-            return DebugTypoCorrectionWeights.state(modelDirectoryURL: modelDirectoryURL)
+        let weightURL = self.debugTypoCorrectionWeightURL
+        let state = await Task.detached(priority: .utility) {
+            DebugTypoCorrectionWeights.state(weightURL: weightURL)
         }.value
+        guard self.debugTypoCorrection.value, !self.debugTypoCorrectionDownloadInProgress else {
+            return
+        }
         self.debugTypoCorrectionState = state
-        if state != .failed {
-            self.debugTypoCorrectionErrorMessage = nil
+        if state == .notDownloaded {
+            self.downloadDebugTypoCorrectionWeights()
         }
     }
 
@@ -130,49 +122,16 @@ struct ConfigWindow: View {
         }
         self.debugTypoCorrectionDownloadInProgress = true
         self.debugTypoCorrectionErrorMessage = nil
-
-        let modelDirectoryURL = self.debugTypoCorrectionModelDirectoryURL
-        Task {
+        let weightURL = self.debugTypoCorrectionWeightURL
+        Task { @MainActor in
+            defer { self.debugTypoCorrectionDownloadInProgress = false }
             do {
-                try await DebugTypoCorrectionWeights.downloadWeights(modelDirectoryURL: modelDirectoryURL)
-                let state = await Task.detached(priority: .utility) {
-                    DebugTypoCorrectionWeights.state(modelDirectoryURL: modelDirectoryURL)
-                }.value
-                await MainActor.run {
-                    self.debugTypoCorrectionState = state
-                    self.debugTypoCorrectionErrorMessage = state == .failed ? "ダウンロード後の整合性チェックに失敗しました" : nil
-                    self.debugTypoCorrectionDownloadInProgress = false
-                }
+                try await DebugTypoCorrectionWeights.downloadWeights(to: weightURL)
+                self.debugTypoCorrectionState = .downloaded
             } catch {
-                await MainActor.run {
-                    self.debugTypoCorrectionState = .failed
-                    self.debugTypoCorrectionErrorMessage = error.localizedDescription
-                    self.debugTypoCorrectionDownloadInProgress = false
-                }
+                self.debugTypoCorrectionState = .failed
+                self.debugTypoCorrectionErrorMessage = error.localizedDescription
             }
-        }
-    }
-
-    nonisolated private static func migrateLegacyDebugTypoCorrectionWeightsIfNeeded(from sourceURL: URL, to targetURL: URL) {
-        guard sourceURL.standardizedFileURL != targetURL.standardizedFileURL else {
-            return
-        }
-        guard !DebugTypoCorrectionWeights.hasRequiredWeightFiles(modelDirectoryURL: targetURL),
-              DebugTypoCorrectionWeights.hasRequiredWeightFiles(modelDirectoryURL: sourceURL) else {
-            return
-        }
-        do {
-            let fileManager = FileManager.default
-            try fileManager.createDirectory(
-                at: targetURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            if fileManager.fileExists(atPath: targetURL.path) {
-                try fileManager.removeItem(at: targetURL)
-            }
-            try fileManager.copyItem(at: sourceURL, to: targetURL)
-        } catch {
-            // The status check below will surface a notDownloaded/failed state.
         }
     }
 
@@ -677,6 +636,9 @@ struct ConfigWindow: View {
                 Toggle("開発中の予測入力を有効化", isOn: $debugPredictiveTyping)
                 VStack(alignment: .leading, spacing: 6) {
                     Toggle("開発中の入力訂正を有効化", isOn: $debugTypoCorrection)
+                    Text("入力中に訂正候補を準備し、削除キーで表示します。初回は約58 MBをダウンロードします。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     if self.debugTypoCorrection.value {
                         HStack {
                             Text(self.debugTypoCorrectionStatusText)
@@ -726,7 +688,6 @@ struct ConfigWindow: View {
                         }
                     } else {
                         self.debugTypoCorrectionState = .notDownloaded
-                        self.debugTypoCorrectionDownloadInProgress = false
                         self.debugTypoCorrectionErrorMessage = nil
                     }
                 }

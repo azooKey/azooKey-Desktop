@@ -34,6 +34,7 @@ public final class SegmentsManager {
     private let conversionSessionID: KanaKanjiConverter.ConversionSessionID
 
     deinit {
+        self.typoPreparation?.cancel()
         self.kanaKanjiConverter.removeSession(self.conversionSessionID)
     }
 
@@ -91,6 +92,16 @@ public final class SegmentsManager {
     private var suggestSelectionIndex: Int?
     private var backspaceAdjustedPredictionCandidate: PredictionCandidate?
     private var backspaceTypoCorrectionLock: BackspaceTypoCorrectionLock?
+    private var typoPreparation: Task<Void, Never>?
+    private var typoCompositionID = UUID()
+    private var preparedTypoCorrection: PreparedTypoCorrection?
+
+    private struct PreparedTypoCorrection {
+        var input: [ComposingText.InputElement]
+        var inputStyle: InputStyle
+        var leftSideContext: String
+        var correctedReading: String
+    }
 
     public struct PredictionCandidate: Sendable, Equatable {
         public var displayText: String
@@ -246,8 +257,8 @@ public final class SegmentsManager {
         self.applicationDirectoryURL
     }
 
-    public var downloadedInputN5LMDir: URL {
-        DebugTypoCorrectionWeights.modelDirectoryURL(
+    private var typoCorrectionWeightURL: URL {
+        DebugTypoCorrectionWeights.weightURL(
             azooKeyApplicationSupportDirectoryURL: self.applicationDirectoryURL.deletingLastPathComponent()
         )
     }
@@ -283,6 +294,8 @@ public final class SegmentsManager {
     @MainActor
     /// この入力を打ち切る
     public func stopComposition() {
+        self.cancelTypoPreparation()
+        self.typoCompositionID = UUID()
         self.composingText.stopComposition()
         self.withConverter { $0.stopComposition() }
         self.rawCandidates = nil
@@ -299,6 +312,8 @@ public final class SegmentsManager {
     @MainActor
     /// 日本語入力自体をやめる
     public func stopJapaneseInput() {
+        self.cancelTypoPreparation()
+        self.typoCompositionID = UUID()
         self.rawCandidates = nil
         self.didExperienceSegmentEdition = false
         self.lastOperation = .other
@@ -334,6 +349,7 @@ public final class SegmentsManager {
         // ライブ変換がオフの場合は変換候補ウィンドウを出したい
         self.shouldShowCandidateWindow = !self.liveConversionEnabled
         self.updateRawCandidate()
+        self.prepareTypoCorrection()
     }
 
     @MainActor
@@ -344,6 +360,7 @@ public final class SegmentsManager {
         // ライブ変換がオフの場合は変換候補ウィンドウを出したい
         self.shouldShowCandidateWindow = !self.liveConversionEnabled
         self.updateRawCandidate()
+        self.prepareTypoCorrection()
     }
 
     @MainActor
@@ -379,6 +396,8 @@ public final class SegmentsManager {
 
     @MainActor
     public func deleteBackwardFromCursorPosition(count: Int = 1) {
+        let prepared = self.preparedTypoCorrection
+        self.cancelTypoPreparation()
         var previousComposingText = self.composingText.prefixToCursorPosition()
         if !self.composingText.isAtEndIndex {
             // 右端に持っていく
@@ -392,9 +411,7 @@ public final class SegmentsManager {
         // ライブ変換がオフの場合は変換候補ウィンドウを出したい
         self.shouldShowCandidateWindow = !self.liveConversionEnabled
         self.updateRawCandidate()
-        guard Config.DebugTypoCorrection().value,
-              count == 1,
-              DebugTypoCorrectionWeights.canReadRequiredWeightFiles(modelDirectoryURL: self.downloadedInputN5LMDir) else {
+        guard Config.DebugTypoCorrection().value, count == 1 else {
             self.backspaceAdjustedPredictionCandidate = nil
             self.backspaceTypoCorrectionLock = nil
             return
@@ -411,7 +428,17 @@ public final class SegmentsManager {
             }
             return
         }
-        self.backspaceTypoCorrectionLock = self.lmBasedBackspaceTypoCorrectionLock(previousComposingText: previousComposingText)
+        let leftSideContext = self.getCleanLeftSideContext(maxCount: ContextLength.conversion) ?? ""
+        if let prepared,
+           prepared.input == previousComposingText.input,
+           prepared.inputStyle == self.lastInputStyle,
+           prepared.leftSideContext == leftSideContext {
+            self.backspaceTypoCorrectionLock = self.makeBackspaceTypoCorrectionLock(
+                correctedReading: prepared.correctedReading,
+                previousReading: previousComposingText.convertTarget,
+                leftSideContext: leftSideContext
+            )
+        }
         if let lock = self.backspaceTypoCorrectionLock {
             self.backspaceAdjustedPredictionCandidate = Self.makeBackspaceTypoCorrectionPredictionCandidate(
                 currentConvertTarget: currentConvertTarget,
@@ -1048,43 +1075,39 @@ public final class SegmentsManager {
     }
 
     @MainActor
-    private func requestTypoCorrectionCandidates(composingText targetComposingText: ComposingText, inputStyle: InputStyle) -> [String] {
-        guard !targetComposingText.isEmpty else {
-            return []
+    private func cancelTypoPreparation() {
+        self.typoPreparation?.cancel()
+        self.typoPreparation = nil
+        self.preparedTypoCorrection = nil
+    }
+
+    @MainActor
+    private func prepareTypoCorrection() {
+        self.cancelTypoPreparation()
+        guard self.context.useZenzai, Config.DebugTypoCorrection().value,
+              self.composingText.isAtEndIndex, !self.composingText.isEmpty else {
+            return
         }
 
+        let composing = self.composingText
+        let inputStyle = self.lastInputStyle
         let leftSideContext = self.getCleanLeftSideContext(maxCount: ContextLength.conversion) ?? ""
-        let typoCandidates = self.withConverter { converter in
-            converter.experimentalRequestTypoCorrection(
-                leftSideContext: leftSideContext,
-                composingText: targetComposingText,
-                options: options(
-                    leftSideContext: leftSideContext,
-                    rightSideContext: nil,
-                    requestRichCandidates: false,
-                    requireJapanesePrediction: .disabled,
-                    requireEnglishPrediction: .disabled
-                ),
-                inputStyle: inputStyle,
-                config: .init(
-                    languageModel: .ngram(.init(prefix: self.downloadedInputN5LMDir.path + "/lm_", n: 5, d: 0.75)),
-                    beamSize: 16,
-                    topK: 32,
-                    nBest: 3
-                )
+        let weightURL = self.typoCorrectionWeightURL
+        let compositionID = self.typoCompositionID
+        self.typoPreparation = Task(priority: .userInitiated) { [weak self] in
+            let correctedReading = await ZenzTypoCorrectionWorker.shared.prepare(
+                weightURL: weightURL, compositionID: compositionID,
+                composingText: composing, inputStyle: inputStyle, leftSideContext: leftSideContext
             )
-        }
-
-        var seen: Set<String> = []
-        return typoCandidates.compactMap { candidate in
-            let text = candidate.convertedText.toHiragana()
-            guard !text.isEmpty else {
-                return nil
+            guard !Task.isCancelled, let self, let correctedReading,
+                  self.typoCompositionID == compositionID, self.composingText.input == composing.input,
+                  self.composingText.isAtEndIndex, self.lastInputStyle == inputStyle else {
+                return
             }
-            guard seen.insert(text).inserted else {
-                return nil
-            }
-            return text
+            self.preparedTypoCorrection = .init(
+                input: composing.input, inputStyle: inputStyle,
+                leftSideContext: leftSideContext, correctedReading: correctedReading
+            )
         }
     }
 
@@ -1109,23 +1132,14 @@ public final class SegmentsManager {
     }
 
     @MainActor
-    private func lmBasedBackspaceTypoCorrectionLock(previousComposingText: ComposingText) -> BackspaceTypoCorrectionLock? {
-        let typoCorrectionCandidates = self.requestTypoCorrectionCandidates(
-            composingText: previousComposingText,
-            inputStyle: self.lastInputStyle
-        )
-        guard let correctedReading = typoCorrectionCandidates.first else {
-            return nil
-        }
-
-        let correctedDisplayText = self.convertedText(
-            reading: correctedReading,
-            leftSideContext: self.getCleanLeftSideContext(maxCount: ContextLength.conversion)
-        ) ?? correctedReading
-        let previousComposingDisplayText = self.convertedText(
-            reading: previousComposingText.convertTarget,
-            leftSideContext: self.getCleanLeftSideContext(maxCount: ContextLength.conversion)
-        ) ?? previousComposingText.convertTarget
+    private func makeBackspaceTypoCorrectionLock(
+        correctedReading: String,
+        previousReading: String,
+        leftSideContext: String
+    ) -> BackspaceTypoCorrectionLock? {
+        guard correctedReading != previousReading.toHiragana() else { return nil }
+        let correctedDisplayText = self.convertedText(reading: correctedReading, leftSideContext: leftSideContext) ?? correctedReading
+        let previousComposingDisplayText = self.convertedText(reading: previousReading, leftSideContext: leftSideContext) ?? previousReading
         guard Self.shouldPresentTypoCorrectionPredictionCandidate(
             candidateDisplayText: correctedDisplayText,
             previousComposingDisplayText: previousComposingDisplayText
