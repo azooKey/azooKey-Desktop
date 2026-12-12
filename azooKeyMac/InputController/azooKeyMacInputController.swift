@@ -199,6 +199,17 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
         if self.segmentsManager.isEmpty {
             return
         }
+        // 入力先が未確定文字列を持ったまま空（文字数 0・選択範囲なし）の状態で確定を求められることがあり、
+        // このとき確定しても反映されず文字が消える。確定せず、未確定文字列をそのまま続ける（詳しくは CommitCompositionPolicy）
+        // 入力先への問い合わせは同期で重いことがあるため（#395）、クロージャで渡して判定に必要な分だけ行う
+        if let client = sender as? IMKTextInput,
+           CommitCompositionPolicy.shouldKeepComposition(
+            markedRange: { client.markedRange() },
+            selectedRange: { client.selectedRange() },
+            clientLength: { client.length() }
+           ) {
+            return
+        }
         let text = self.segmentsManager.commitMarkedText(inputState: self.inputState)
         if let client = sender as? IMKTextInput {
             self.insertTextToClient(text, client: client)
