@@ -44,6 +44,21 @@ extension Config {
         static let `default` = true
         public static let key: String = "dev.ensan.inputmethod.azooKeyMac.preference.enableLiveConversion"
     }
+    public struct UseNagamochi: BoolConfigItem {
+        public init() {}
+        static let `default` = false
+        public static let key = "dev.ensan.inputmethod.azooKeyMac.preference.useNagamochi"
+    }
+    public struct NagamochiCheckpointSearch: BoolConfigItem {
+        public init() {}
+        static let `default` = true
+        public static let key = "dev.ensan.inputmethod.azooKeyMac.preference.enableGooseCorrectionCheckpoints"
+    }
+    public struct NagamochiUserDictionary: BoolConfigItem {
+        public init() {}
+        static let `default` = true
+        public static let key = "dev.ensan.inputmethod.azooKeyMac.preference.nagamochiUserDictionary"
+    }
     /// 円マークの代わりにバックスラッシュを入力する設定
     public struct TypeBackSlash: BoolConfigItem {
         public init() {}

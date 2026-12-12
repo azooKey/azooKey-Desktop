@@ -16,6 +16,10 @@ rm -rf ./Core/.build
 rm -f ./Core/Package.resolved
 
 # 2. Archive
+set --
+if [ -n "${NAGAMOCHI_ASSETS_DIR:-}" ]; then
+  set -- "NAGAMOCHI_ASSETS_DIR=$NAGAMOCHI_ASSETS_DIR" ENABLE_USER_SCRIPT_SANDBOXING=NO
+fi
 # Note: use `"$(mktemp -d)` to avoid conflicts with previous builds
 xcodebuild \
   -project "${PROJECT_NAME}.xcodeproj" \
@@ -26,7 +30,7 @@ xcodebuild \
   -derivedDataPath "$(mktemp -d)" \
   -clonedSourcePackagesDirPath $(mktemp -d) \
   -allowProvisioningUpdates \
-  -destination "generic/platform=macOS"
+  -destination "generic/platform=macOS" "$@"
 
 # 3. Export
 xcodebuild -exportArchive \

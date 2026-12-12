@@ -9,6 +9,9 @@ struct ConfigWindow: View {
     @ConfigState private var punctuationStyle = Config.PunctuationStyle()
     @ConfigState private var typeHalfSpace = Config.TypeHalfSpace()
     @ConfigState private var optionDirectFullWidthInput = Config.OptionDirectFullWidthInput()
+    @ConfigState private var useNagamochi = Config.UseNagamochi()
+    @ConfigState private var nagamochiCheckpointSearch = Config.NagamochiCheckpointSearch()
+    @ConfigState private var nagamochiUserDictionary = Config.NagamochiUserDictionary()
     @ConfigState private var zenzaiProfile = Config.ZenzaiProfile()
     @ConfigState private var zenzaiPersonalizationLevel = Config.ZenzaiPersonalizationLevel()
     @ConfigState private var openAiApiKey = Config.OpenAiApiKey()
@@ -267,7 +270,9 @@ struct ConfigWindow: View {
         }
 
         do {
-            try LegacyDataMigration.discardStagedLearning(for: AppGroup.memoryDirectoryURL())
+            let memoryDirectory = AppGroup.memoryDirectoryURL()
+            try LegacyDataMigration.discardStagedLearning(for: memoryDirectory)
+            try SegmentsManager.resetBundledNagamochiHistory(converter: appDelegate.kanaKanjiConverter, memoryDirectory: memoryDirectory)
         } catch {
             learningResetMessage = .error(error.localizedDescription)
             return
@@ -639,6 +644,18 @@ struct ConfigWindow: View {
     private var advancedTabView: some View {
         Form {
             Section {
+                if SegmentsManager.isNagamochiBundled {
+                    Picker("変換モデル", selection: $useNagamochi) {
+                        Text("Zenz").tag(false)
+                        Text("Nagamochi").tag(true)
+                    }
+                    if useNagamochi.value {
+                        Toggle("Nagamochiで過去の訂正を検索", isOn: $nagamochiCheckpointSearch)
+                            .disabled(learning.value == .nothing)
+                        Toggle("Nagamochiでユーザ辞書を参照", isOn: $nagamochiUserDictionary)
+                            .disabled(learning.value == .nothing)
+                    }
+                }
                 HStack {
                     TextField("変換プロフィール", text: $zenzaiProfile, prompt: Text("例：田中太郎/高校生"))
                     helpButton(
@@ -652,7 +669,7 @@ struct ConfigWindow: View {
                 }
                 HStack {
                     TextField(
-                        "Zenzaiの推論上限",
+                        useNagamochi.value && SegmentsManager.isNagamochiBundled ? "Nagamochiの推論上限" : "Zenzaiの推論上限",
                         text: Binding(
                             get: {
                                 String(self.$inferenceLimit.wrappedValue)
