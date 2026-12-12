@@ -2,7 +2,7 @@
 
 Apple Silicon の Mac で、Zenz と Nagamochi を設定から切り替えられます。通常のビルドに必要なモデルは従来どおり Zenz です。Nagamochi を同梱した場合も、設定の初期値は Zenz です。
 
-1. [AZKKC の手順](https://github.com/azooKey/AzooKeyKanaKanjiConverter/blob/641ef7bb6250801c8e408ab96f2b389346de968b/Docs/NagamochiBackend.md)で `libazk-nagamochi.dylib` をビルドします。
+1. [AZKKC の手順](https://github.com/azooKey/AzooKeyKanaKanjiConverter/blob/082987a87ccf4c19ac49794fafae5dc815c92012/Docs/NagamochiBackend.md)で `libazk-nagamochi.dylib` をビルドします。
 2. その出力先に、第2版の Stage 2 GGUF を `nagamochi-stage2-Q5_K_M.gguf` として置きます。ビルドには GGUF、`libazk-nagamochi.dylib`、`LLAMA-LICENSE` が必要です。
 3. Xcode のビルド設定 `NAGAMOCHI_ASSETS_DIR` にそのディレクトリを渡します。この任意のビルドでは、コピー元を参照できるようスクリプトのサンドボックスを解除します。
 
