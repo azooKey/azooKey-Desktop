@@ -46,7 +46,7 @@ extension Config {
     }
     public struct UseNagamochi: BoolConfigItem {
         public init() {}
-        static let `default` = false
+        static let `default` = true
         public static let key = "dev.ensan.inputmethod.azooKeyMac.preference.useNagamochi"
     }
     public struct NagamochiCheckpointSearch: BoolConfigItem {
