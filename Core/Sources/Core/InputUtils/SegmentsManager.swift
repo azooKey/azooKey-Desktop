@@ -1137,7 +1137,9 @@ public final class SegmentsManager {
         previousReading: String,
         leftSideContext: String
     ) -> BackspaceTypoCorrectionLock? {
-        guard correctedReading != previousReading.toHiragana() else { return nil }
+        guard correctedReading != previousReading.toHiragana() else {
+            return nil
+        }
         let correctedDisplayText = self.convertedText(reading: correctedReading, leftSideContext: leftSideContext) ?? correctedReading
         let previousComposingDisplayText = self.convertedText(reading: previousReading, leftSideContext: leftSideContext) ?? previousReading
         guard Self.shouldPresentTypoCorrectionPredictionCandidate(

@@ -15,7 +15,9 @@ actor ZenzTypoCorrectionWorker {
         inputStyle: InputStyle,
         leftSideContext: String
     ) -> String? {
-        guard !Task.isCancelled else { return nil }
+        guard !Task.isCancelled else {
+            return nil
+        }
         if self.loaded?.weightURL != weightURL {
             guard DebugTypoCorrectionWeights.canReadWeights(at: weightURL),
                   let search = try? ZenzTypoCorrectionSession(weightURL: weightURL) else {
@@ -23,7 +25,9 @@ actor ZenzTypoCorrectionWorker {
             }
             self.loaded = (weightURL, search)
         }
-        guard let search = self.loaded?.search else { return nil }
+        guard let search = self.loaded?.search else {
+            return nil
+        }
         if self.compositionID != compositionID {
             search.reset()
             self.compositionID = compositionID
