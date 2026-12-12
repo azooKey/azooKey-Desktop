@@ -422,6 +422,9 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             // 英語モードの場合は.directでローマ字変換せずそのまま入力
             let inputStyle: InputStyle = self.inputLanguage == .english ? .direct : self.inputStyle
             self.segmentsManager.insertAtCursorPosition(pieces: pieces, inputStyle: inputStyle)
+        case .appendDirectToMarkedText(let string):
+            // テンキー入力はかな変換せずにそのまま入力
+            self.segmentsManager.insertAtCursorPosition(string, inputStyle: .direct)
         case .insertWithoutMarkedText(let string):
             self.insertTextToClient(string, client: client)
         case .editSegment(let count):
@@ -441,6 +444,9 @@ class azooKeyMacInputController: IMKInputController, NSMenuItemValidation { // s
             // 英語モードの場合は.directでローマ字変換せずそのまま入力
             let inputStyle: InputStyle = self.inputLanguage == .english ? .direct : self.inputStyle
             self.segmentsManager.insertAtCursorPosition(pieces: pieces, inputStyle: inputStyle)
+        case .commitMarkedTextAndInsertWithoutMarkedText(let string):
+            let text = self.segmentsManager.commitMarkedText(inputState: self.inputState)
+            self.insertTextToClient(text + string, client: client)
         case .submitSelectedCandidate:
             self.submitSelectedCandidate()
         case .removeLastMarkedText:

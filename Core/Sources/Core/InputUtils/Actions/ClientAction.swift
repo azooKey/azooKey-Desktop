@@ -10,6 +10,8 @@ public enum ClientAction {
 
     /// Marked Textを経由せずにインサートするコマンド。InputStateがnoneの場合のみ有効
     case insertWithoutMarkedText(String)
+    /// 入力スタイルに関係なく、文字列をそのままMarked Textに追加する
+    case appendDirectToMarkedText(String)
     case removeLastMarkedText
 
     case commitMarkedText
@@ -33,6 +35,8 @@ public enum ClientAction {
     /// MarkedTextを確定して、さらに追加で入力する
     case commitMarkedTextAndAppendToMarkedText(String)
     case commitMarkedTextAndAppendPieceToMarkedText([InputPiece])
+    /// MarkedTextを確定して、さらにMarked Textを経由せずにインサートする
+    case commitMarkedTextAndInsertWithoutMarkedText(String)
 
     /// デバッグウィンドウを表示するコマンド
     case enableDebugWindow

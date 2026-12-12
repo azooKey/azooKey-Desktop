@@ -20,6 +20,8 @@ public enum UserAction {
     case transformSelectedText
     case deadKey(String)
     case startUnicodeInput
+    /// テンキーからの入力。かな変換や全角化をせずにそのまま入力する
+    case keypad(String)
 
     public enum NavigationDirection: Sendable, Equatable, Hashable {
         case up, down, right, left
@@ -105,6 +107,27 @@ public enum UserAction {
         }
     }
 
+    // テンキーの数字・記号は半角のまま直接入力する
+    private static let keypadText: [UInt16: String] = [
+        0x41: ".",
+        0x43: "*",
+        0x45: "+",
+        0x4B: "/",
+        0x4E: "-",
+        0x51: "=",
+        0x52: "0",
+        0x53: "1",
+        0x54: "2",
+        0x55: "3",
+        0x56: "4",
+        0x57: "5",
+        0x58: "6",
+        0x59: "7",
+        0x5B: "8",
+        0x5C: "9",
+        0x5F: ","
+    ]
+
     // この種のコードは複雑にしかならないので、lintを無効にする
     // swiftlint:disable:next cyclomatic_complexity
     public static func getUserAction(
@@ -127,14 +150,19 @@ public enum UserAction {
             }
         }
 
-        // Resolve action based on logical key character (ignoring modifiers)
-        if let logicalKey = eventCore.charactersIgnoringModifiers?.lowercased() {
-            // いい感じ変換のショートカット（設定で変更可能。デフォルトはControl + s）
-            if logicalKey == transformShortcut.key.lowercased(),
-               eventCore.modifierFlags == transformShortcut.modifiers {
-                return .suggest
-            }
+        let logicalKey = eventCore.charactersIgnoringModifiers?.lowercased()
+        // いい感じ変換のショートカット（設定で変更可能。デフォルトはControl + s）
+        if logicalKey == transformShortcut.key.lowercased(),
+           eventCore.modifierFlags == transformShortcut.modifiers {
+            return .suggest
+        }
 
+        if let text = keypadText[eventCore.keyCode] {
+            return eventCore.modifierFlags.contains(.control) ? .unknown : .keypad(text)
+        }
+
+        // Resolve action based on logical key character (ignoring modifiers)
+        if let logicalKey {
             switch (logicalKey, eventCore.modifierFlags) {
             case (let key, [.option])
                     where DiacriticAttacher.deadKeyList.contains(key) && inputLanguage == .english:
@@ -258,12 +286,6 @@ public enum UserAction {
             return .navigation(.down)
         case 126: // Up
             return .navigation(.up)
-        case 0x4B: // Numpad Slash
-            return .input([.character("/")])
-        case 0x5F: // Numpad Comma
-            return .input([.character(",")])
-        case 0x41: // Numpad Period
-            return .input([.character(".")])
         case 0x74, 0x79: // Page Up / Page Downは候補選択中のInputStateで処理する
             return .unknown
         case 0x73, 0x77, 0x75, 0x47:
