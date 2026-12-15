@@ -153,6 +153,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             await Config.OpenAiApiKey.loadFromKeychain()
         }
         self.exportInitialUserDictionaryIfNeeded()
+        // Zenzai のモデル読み込みと Metal の初回初期化を、最初の入力より前に済ませる
+        ZenzaiPrewarmer.prewarm()
 
         // Check if mainMenu exists, or create it
         if NSApp.mainMenu == nil {
